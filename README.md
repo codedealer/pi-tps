@@ -16,15 +16,14 @@ when resuming the same Pi session.
 
 ```sh
 npm ci
-npm run build       # Type-check and emit the extension to dist/
-npm run typecheck   # Type-check without emitting files
+npm run typecheck   # Type-check src and tests without emitting
 npm test            # Run deterministic lifecycle tests and report provider E2E as skipped
 ```
 
-In Pi, build first and load the output with:
+In Pi, load the extension source directly (Pi compiles TypeScript itself; no build step):
 
 ```sh
-pi --extension ./dist/index.js
+pi --extension ./src/index.ts
 ```
 
 Turn time is measured from `agent_start` to `agent_end` (using the first assistant activity as a fallback if no start event was observed); it includes pre-request setup after agent start, provider waits, and tool execution.
@@ -52,7 +51,7 @@ Before running the checks:
    github-copilot/gpt-6-luna` and `pi --list-models local/qwen-3.8-27b`). Configure the
    `local/qwen-3.8-27b` endpoint in Pi's `models.json` to a reachable llama-swap OpenAI-
    compatible endpoint, and ensure llama-swap has the requested Qwen model loaded.
-3. Build the extension and run the opt-in suite:
+3. Run the opt-in suite:
 
    ```sh
    npm run test:e2e

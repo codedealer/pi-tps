@@ -11,7 +11,7 @@ function parseTimeoutMs(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : DEFAULT_TIMEOUT_MS;
 }
 const timeoutMs = parseTimeoutMs(process.env.PI_TPS_E2E_TIMEOUT_MS);
-const extensionPath = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+const extensionPath = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const prompt = 'Reply with one sentence (at least ten words) confirming this end-to-end status validation worked.';
 
 const routes = [
