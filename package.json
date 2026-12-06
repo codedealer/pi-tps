@@ -1,0 +1,23 @@
+{
+  "name": "pi-tps",
+  "version": "0.1.0",
+  "private": true,
+  "engines": {
+    "node": ">=22.19.0",
+    "npm": ">=10"
+  },
+  "type": "module",
+  "description": "A Pi extension for agent activity status and timing.",
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "typecheck": "tsc --project tsconfig.json --noEmit && tsc --project tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "test:e2e": "npm run build && PI_TPS_E2E=1 vitest run test/provider-e2e.test.ts"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@types/node": "^22.19.19",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  }
+}
