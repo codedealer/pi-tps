@@ -305,6 +305,10 @@ export default function activate(pi: ExtensionAPI): void {
         if (message.role === "assistant") updateProviderUsage(turn, message, `assistant:${index}`);
       });
     }
+    publish(context);
+  });
+
+  pi.on("agent_settled", (_event, context) => {
     finishTurn(context, Date.now());
   });
 

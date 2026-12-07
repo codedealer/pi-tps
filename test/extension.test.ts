@@ -45,7 +45,7 @@ describe("agent activity status lifecycle", () => {
     activate(harness.pi);
     expect([...harness.handlers.keys()]).toEqual([
       "session_start", "agent_start", "message_start", "message_update",
-      "tool_execution_start", "tool_execution_end", "agent_end", "session_shutdown",
+      "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_shutdown",
     ]);
     harness.emit("session_start", { reason: "new" });
     expect(harness.status()).toBe("TPS: — | Turn: — | Session: 0.0s");
@@ -65,6 +65,7 @@ describe("agent activity status lifecycle", () => {
     expect(harness.status()).toBe("TPS: 16.0 provider | Turn: 0.5s | Session: 0.5s");
     vi.advanceTimersByTime(500);
     harness.emit("agent_end", { messages: [assistant(10, 8)] });
+    harness.emit("agent_settled");
     expect(harness.status()).toBe("TPS: 8.0 provider | Turn: 1.0s | Session: 1.0s");
     const resumed = createHarness("session-1", harness.entries);
     activate(resumed.pi);
@@ -81,6 +82,7 @@ describe("agent activity status lifecycle", () => {
     finalOnly.emit("agent_start");
     vi.advanceTimersByTime(700);
     finalOnly.emit("agent_end", { messages: [assistant(20, 7)] });
+    finalOnly.emit("agent_settled");
     expect(finalOnly.status()).toBe("TPS: 10.0 provider | Turn: 0.7s | Session: 0.7s");
 
     const invalid = createHarness();
@@ -91,6 +93,7 @@ describe("agent activity status lifecycle", () => {
     vi.advanceTimersByTime(100);
     invalid.emit("message_update", update(30, "text_delta", "x", 4));
     invalid.emit("agent_end", { messages: [assistant(30, Number.NaN)] });
+    invalid.emit("agent_settled", { aborted: true });
     expect(invalid.status()).toBe("TPS: — | Turn: 0.1s | Session: 0.1s");
   });
   it("falls back to the estimate when provider output usage is explicitly zero", () => {
@@ -104,6 +107,7 @@ describe("agent activity status lifecycle", () => {
     harness.emit("message_update", update(31, "text_delta", "estimated output", 0));
     vi.advanceTimersByTime(500);
     harness.emit("agent_end", { messages: [assistant(31, 0)] });
+    harness.emit("agent_settled");
     expect(harness.status()).toBe("TPS: 8.0 est | Turn: 1.0s | Session: 1.0s");
   });
 
@@ -161,6 +165,29 @@ describe("agent activity status lifecycle", () => {
     const messages = [assistant(1, 4), assistant(2, 6)];
     harness.emit("agent_end", { messages });
     expect(harness.status()).toBe("TPS: 10.0 provider | Turn: 1.0s | Session: 1.0s");
+    harness.emit("agent_settled");
+  });
+
+  it("keeps retries and continuations in one turn and reconciles usage once", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const harness = createHarness();
+    activate(harness.pi);
+    harness.emit("session_start");
+    harness.emit("agent_start");
+    vi.advanceTimersByTime(500);
+    harness.emit("agent_end", { messages: [assistant(40, 8)] });
+    expect(harness.status()).toBe("TPS: 16.0 provider | Turn: 0.5s | Session: 0.5s");
+    vi.advanceTimersByTime(500);
+    harness.emit("agent_start");
+    vi.advanceTimersByTime(500);
+    harness.emit("agent_end", { messages: [assistant(40, 8), assistant(41, 4)] });
+    expect(harness.status()).toBe("TPS: 8.0 provider | Turn: 1.5s | Session: 1.5s");
+    harness.emit("agent_settled");
+    expect(harness.status()).toBe("TPS: 8.0 provider | Turn: 1.5s | Session: 1.5s");
+    expect(harness.entries.filter((entry) => entry.customType === "pi-tps-session-work")).toHaveLength(1);
+    harness.emit("session_shutdown", { reason: "quit" });
+    expect(harness.entries.filter((entry) => entry.customType === "pi-tps-session-work")).toHaveLength(1);
   });
 
   it("keeps short streams unavailable, closes incomplete turns once, and restores same-session work time", () => {
@@ -202,6 +229,7 @@ describe("agent activity status lifecycle", () => {
     expect(first.status()).toContain("Turn: 1.0s | Session: 1.0s");
     vi.advanceTimersByTime(1_000);
     first.emit("agent_end", { messages: [] });
+    first.emit("agent_settled");
     expect(first.status()).toContain("Turn: 2.0s | Session: 2.0s");
     vi.advanceTimersByTime(60_000);
     expect(first.status()).toContain("Turn: 2.0s | Session: 2.0s");
@@ -213,6 +241,7 @@ describe("agent activity status lifecycle", () => {
     resumed.emit("agent_start");
     vi.advanceTimersByTime(1_000);
     resumed.emit("agent_end", { messages: [] });
+    resumed.emit("agent_settled");
     expect(resumed.status()).toContain("Turn: 1.0s | Session: 3.0s");
   });
 });
