@@ -18,6 +18,8 @@ interface PersistedWorkTime {
   lastTurn?: DisplayedTurn;
 }
 
+interface TimeSpan { start: number; end: number }
+
 interface Turn {
   startedAt: number;
   estimatedCharacters: number;
@@ -27,7 +29,11 @@ interface Turn {
   toolCalls: Set<string>;
   pausedAt?: number;
   toolPausedMs: number;
-  toolPauses: Array<{ start: number; end: number }>;
+  toolPauses: TimeSpan[];
+  userPromptCount: number;
+  userIdleAt?: number;
+  userIdleMs: number;
+  userIdleSpans: TimeSpan[];
 }
 
 function createTurn(now: number): Turn {
@@ -40,6 +46,9 @@ function createTurn(now: number): Turn {
     toolCalls: new Set(),
     toolPausedMs: 0,
     toolPauses: [],
+    userPromptCount: 0,
+    userIdleMs: 0,
+    userIdleSpans: [],
   };
 }
 
@@ -90,11 +99,45 @@ function formatDuration(ms: number): string {
   return `${minutes}m${Math.floor(seconds % 60).toString().padStart(2, "0")}s`;
 }
 
-function activeElapsed(turn: Turn, now: number): number {
-  const pausedNow = turn.pausedAt === undefined ? 0 : Math.max(0, now - turn.pausedAt);
-  return Math.max(0, now - turn.startedAt - turn.toolPausedMs - pausedNow);
+function spanDuration(spans: TimeSpan[], start: number, end: number, openStarts: number[] = []): number {
+  const clipped = [...spans, ...openStarts.map((spanStart) => ({ start: spanStart, end }))]
+    .map((span) => ({ start: Math.max(start, span.start), end: Math.min(end, span.end) }))
+    .filter((span) => span.start < span.end);
+  clipped.sort((a, b) => a.start - b.start);
+  let total = 0;
+  let currentStart: number | undefined;
+  let currentEnd = 0;
+  for (const span of clipped) {
+    if (currentStart === undefined) {
+      currentStart = span.start;
+      currentEnd = span.end;
+    } else if (span.start <= currentEnd) currentEnd = Math.max(currentEnd, span.end);
+    else {
+      total += currentEnd - currentStart;
+      currentStart = span.start;
+      currentEnd = span.end;
+    }
+  }
+  return currentStart === undefined ? total : total + currentEnd - currentStart;
 }
 
+function userIdleDuration(turn: Turn, now: number): number {
+  return turn.userIdleMs + (turn.userIdleAt === undefined ? 0 : Math.max(0, now - turn.userIdleAt));
+}
+
+function workElapsed(turn: Turn, now: number): number {
+  return Math.max(0, now - turn.startedAt - userIdleDuration(turn, now));
+}
+
+function rateElapsed(turn: Turn, now: number, start: number): number {
+  const end = now;
+  const spans = [...turn.toolPauses, ...turn.userIdleSpans];
+  const openStarts: number[] = [];
+  if (turn.pausedAt !== undefined) openStarts.push(turn.pausedAt);
+  if (turn.userIdleAt !== undefined) openStarts.push(turn.userIdleAt);
+  const excluded = spanDuration(spans, start, end, openStarts);
+  return Math.max(0, end - start - excluded);
+}
 function totalProviderTokens(turn: Turn): number {
   return [...turn.providerUsage.values()].reduce((total, count) => total + count, 0);
 }
@@ -105,19 +148,14 @@ function estimateRate(turn: Turn, now: number): number | undefined {
   if (samples.length === 0) return undefined;
   const first = samples[0]!;
   const generated = samples.reduce((sum, sample) => sum + sample.tokens, 0);
-  const excludedMs = turn.toolPauses.reduce((sum, pause) => {
-    const overlapStart = Math.max(first.at, pause.start);
-    const overlapEnd = Math.min(now, pause.end);
-    return sum + Math.max(0, overlapEnd - overlapStart);
-  }, 0) + (turn.pausedAt === undefined ? 0 : Math.max(0, now - Math.max(first.at, turn.pausedAt)));
-  const elapsed = Math.max(0, now - first.at - excludedMs);
+  const elapsed = rateElapsed(turn, now, first.at);
   if (generated < MIN_ESTIMATE_TOKENS || elapsed < MIN_RATE_DURATION_MS) return undefined;
   return generated / (elapsed / 1000);
 }
 
 function providerRate(turn: Turn, now: number): number | undefined {
   const tokens = totalProviderTokens(turn);
-  const elapsed = activeElapsed(turn, now);
+  const elapsed = rateElapsed(turn, now, turn.startedAt);
   if (tokens < MIN_RATE_TOKENS || elapsed < MIN_RATE_DURATION_MS) return undefined;
   return tokens / (elapsed / 1000);
 }
@@ -129,7 +167,7 @@ function render(state: State, now: number): string {
   let duration: number | undefined;
   let liveSessionMs = state.sessionWorkMs;
   if (turn) {
-    duration = Math.max(0, now - turn.startedAt);
+    duration = workElapsed(turn, now);
     liveSessionMs += duration;
     rate = providerRate(turn, now);
     if (rate !== undefined) source = "provider";
@@ -210,14 +248,20 @@ export default function activate(pi: ExtensionAPI): void {
   const finishTurn = (context: ExtensionContext, now: number): void => {
     if (!state?.turn) return;
     const turn = state.turn;
-    const durationMs = Math.max(0, now - turn.startedAt);
     if (turn.pausedAt !== undefined) {
       turn.toolPausedMs += Math.max(0, now - turn.pausedAt);
       turn.toolPauses.push({ start: turn.pausedAt, end: now });
       delete turn.pausedAt;
     }
+    if (turn.userIdleAt !== undefined) {
+      turn.userIdleMs += Math.max(0, now - turn.userIdleAt);
+      turn.userIdleSpans.push({ start: turn.userIdleAt, end: now });
+      delete turn.userIdleAt;
+      turn.userPromptCount = 0;
+    }
+    const durationMs = workElapsed(turn, now);
     const providerTokens = totalProviderTokens(turn);
-    const providerElapsed = Math.max(0, durationMs - turn.toolPausedMs);
+    const providerElapsed = rateElapsed(turn, now, turn.startedAt);
     const provider = providerTokens > 0 && providerElapsed >= MIN_RATE_DURATION_MS
       ? providerTokens / (providerElapsed / 1000)
       : undefined;
@@ -251,6 +295,27 @@ export default function activate(pi: ExtensionAPI): void {
     if (!state || state.turn) return;
     state.turn = createTurn(Date.now());
     startRefresh(context);
+    publish(context);
+  });
+
+  pi.on("ui_prompt_start", (_event, context) => {
+    const turn = state?.turn;
+    if (!turn) return;
+    if (turn.userPromptCount === 0) turn.userIdleAt = Date.now();
+    turn.userPromptCount++;
+    publish(context);
+  });
+
+  pi.on("ui_prompt_end", (_event, context) => {
+    const turn = state?.turn;
+    if (!turn || turn.userPromptCount === 0) return;
+    turn.userPromptCount--;
+    if (turn.userPromptCount === 0 && turn.userIdleAt !== undefined) {
+      const now = Date.now();
+      turn.userIdleMs += Math.max(0, now - turn.userIdleAt);
+      turn.userIdleSpans.push({ start: turn.userIdleAt, end: now });
+      delete turn.userIdleAt;
+    }
     publish(context);
   });
 

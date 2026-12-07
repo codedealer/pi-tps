@@ -44,8 +44,9 @@ describe("agent activity status lifecycle", () => {
     const harness = createHarness();
     activate(harness.pi);
     expect([...harness.handlers.keys()]).toEqual([
-      "session_start", "agent_start", "message_start", "message_update",
-      "tool_execution_start", "tool_execution_end", "agent_end", "agent_settled", "session_shutdown",
+      "session_start", "agent_start", "ui_prompt_start", "ui_prompt_end",
+      "message_start", "message_update", "tool_execution_start", "tool_execution_end",
+      "agent_end", "agent_settled", "session_shutdown",
     ]);
     harness.emit("session_start", { reason: "new" });
     expect(harness.status()).toBe("TPS: — | Turn: — | Session: 0.0s");
@@ -244,4 +245,81 @@ describe("agent activity status lifecycle", () => {
     resumed.emit("agent_settled");
     expect(resumed.status()).toContain("Turn: 1.0s | Session: 3.0s");
   });
+  it("excludes user prompt idle from work and TPS, coalesces nesting, and closes idle at finalization", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const harness = createHarness();
+    activate(harness.pi);
+    harness.emit("session_start");
+    harness.emit("ui_prompt_start"); // ignored before a turn
+    harness.emit("agent_start");
+    harness.emit("message_update", update(99, "text_delta", "", 8));
+    vi.advanceTimersByTime(500);
+    harness.emit("ui_prompt_start");
+    vi.advanceTimersByTime(1_000);
+    harness.emit("ui_prompt_start");
+    vi.advanceTimersByTime(1_000);
+    harness.emit("ui_prompt_end");
+    vi.advanceTimersByTime(1_000);
+    harness.emit("ui_prompt_end");
+    vi.advanceTimersByTime(500);
+    harness.emit("agent_settled");
+    expect(harness.status()).toBe("TPS: 8.0 provider | Turn: 1.0s | Session: 1.0s");
+    const persisted = harness.entries.at(-1)?.data as { totalMs: number };
+    expect(persisted.totalMs).toBe(1_000);
+  });
+
+  it("subtracts overlapping prompt and tool waits only once from TPS", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const harness = createHarness();
+    activate(harness.pi);
+    harness.emit("session_start");
+    harness.emit("agent_start");
+    harness.emit("message_update", update(100, "text_delta", "", 8));
+    vi.advanceTimersByTime(500);
+    harness.emit("tool_execution_start", { toolCallId: "tool-1" });
+    harness.emit("ui_prompt_start");
+    vi.advanceTimersByTime(2_000);
+    harness.emit("ui_prompt_end");
+    harness.emit("tool_execution_end", { toolCallId: "tool-1" });
+    vi.advanceTimersByTime(500);
+    harness.emit("agent_settled");
+    expect(harness.status()).toBe("TPS: 8.0 provider | Turn: 1.0s | Session: 1.0s");
+  });
+
+  it("closes an open prompt at finalization and adjusts estimate-rate denominator", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const harness = createHarness();
+    activate(harness.pi);
+    harness.emit("session_start");
+    harness.emit("agent_start");
+    vi.advanceTimersByTime(500);
+    harness.emit("message_update", update(101, "text_delta", "abcdefghijkl"));
+    vi.advanceTimersByTime(500);
+    harness.emit("ui_prompt_start");
+    vi.advanceTimersByTime(1_000);
+    harness.emit("agent_settled");
+    expect(harness.status()).toBe("TPS: 6.0 est | Turn: 1.0s | Session: 1.0s");
+  });
+
+  it("omits an open prompt whose clipped span runs backwards", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(0);
+    const harness = createHarness();
+    activate(harness.pi);
+    harness.emit("session_start");
+    harness.emit("agent_start");
+    harness.emit("message_update", update(102, "text_delta", "", 8));
+    vi.advanceTimersByTime(2_000);
+    harness.emit("tool_execution_start", { toolCallId: "tool-2" });
+    harness.emit("ui_prompt_start");
+    vi.setSystemTime(1_500);
+    harness.emit("ui_prompt_start"); // publish while both open spans are in the future
+    expect(harness.status()).toBe("TPS: 5.3 provider | Turn: 1.5s | Session: 1.5s");
+    harness.emit("agent_settled");
+    expect(harness.status()).toBe("TPS: 5.3 provider | Turn: 1.5s | Session: 1.5s");
+  });
+
 });
