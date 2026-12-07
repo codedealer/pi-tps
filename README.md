@@ -26,6 +26,19 @@ In Pi, load the extension source directly (Pi compiles TypeScript itself; no bui
 pi --extension ./src/index.ts
 ```
 
+Install directly from GitHub with Pi's package manager:
+
+```sh
+pi install git:github.com/codedealer/pi-tps@v0.1.1
+```
+
+This repository declares `src/index.ts` as its Pi extension entry point in `package.json`.
+To try it for one invocation without saving the install:
+
+```sh
+pi -e git:github.com/codedealer/pi-tps
+```
+
 Turn time is measured from `agent_start` to `agent_end` (using the first assistant activity as a fallback if no start event was observed); it includes pre-request setup after agent start, provider waits, and tool execution.
 The footer shows the current or most recently completed turn's TPS, turn duration, and
 session work time. Lifecycle tests drive Pi extension events with a controlled clock;
