@@ -16,13 +16,14 @@ function createHarness(sessionId = "session-1", saved: SavedEntry[] = []) {
     appendEntry: (customType: string, data: unknown) => entries.push({ type: "custom", customType, data }),
   } as unknown as ExtensionAPI;
   const setStatus = vi.fn<(key: string, text: string | undefined) => void>();
+  const fg = vi.fn((_color: string, text: string) => text);
   const context = {
-    ui: { setStatus },
+    ui: { setStatus, theme: { fg } },
     sessionManager: { getSessionId: () => sessionId, getEntries: () => entries },
   } as unknown as ExtensionContext;
   const emit = (event: string, payload: unknown = {}) => handlers.get(event)?.(payload, context);
   const status = () => setStatus.mock.calls.at(-1)?.[1];
-  return { handlers, context, entries, emit, status, setStatus, pi };
+  return { handlers, context, entries, emit, status, setStatus, fg, pi };
 }
 
 const assistant = (timestamp: number, output?: number) => ({
@@ -50,6 +51,7 @@ describe("agent activity status lifecycle", () => {
     ]);
     harness.emit("session_start", { reason: "new" });
     expect(harness.status()).toBe("TPS: — | Turn: — | Session: 0.0s");
+    expect(harness.fg).toHaveBeenLastCalledWith("muted", "TPS: — | Turn: — | Session: 0.0s");
     vi.advanceTimersByTime(10_000);
     expect(harness.status()).toBe("TPS: — | Turn: — | Session: 0.0s");
   });
@@ -64,6 +66,7 @@ describe("agent activity status lifecycle", () => {
     vi.advanceTimersByTime(500);
     harness.emit("message_update", update(10, "text_delta", "", 8));
     expect(harness.status()).toBe("TPS: 16.0 provider | Turn: 0.5s | Session: 0.5s");
+    expect(harness.fg).toHaveBeenLastCalledWith("muted", harness.status());
     vi.advanceTimersByTime(500);
     harness.emit("agent_end", { messages: [assistant(10, 8)] });
     harness.emit("agent_settled");

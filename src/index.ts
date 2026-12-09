@@ -225,7 +225,10 @@ export default function activate(pi: ExtensionAPI): void {
   let state: State | undefined;
 
   const publish = (context: ExtensionContext, now = Date.now()): void => {
-    if (state) context.ui.setStatus(STATUS_KEY, render(state, now));
+    if (state) {
+      const status = render(state, now);
+      context.ui.setStatus(STATUS_KEY, context.ui.theme.fg("muted", status));
+    }
   };
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   let activeContext: ExtensionContext | undefined;
